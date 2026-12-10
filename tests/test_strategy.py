@@ -1,19 +1,48 @@
 import unittest
 import pandas as pd
-from strategy import add_breakout_columns
+from strategy import add_spike_columns, fade_signals
+
+def flat(n=40):
+    return [{"timestamp": i * 900, "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10} for i in range(n)]
+
+def frame(extra):
+    return add_spike_columns(pd.DataFrame(flat() + extra))
+
+DOWN_SPIKE = {"timestamp": 40 * 900, "open": 100, "high": 100.2, "low": 94, "close": 94.5, "volume": 50}
+UP_SPIKE = {"timestamp": 40 * 900, "open": 100, "high": 106, "low": 99.8, "close": 105.5, "volume": 50}
 
 class StrategyTests(unittest.TestCase):
-    def test_previous_candles_only_and_volume_spike(self):
-        rows=[{"timestamp":i*900,"open":100,"high":101,"low":99,"close":100,"volume":10} for i in range(25)]
-        rows.append({"timestamp":25*900,"open":100,"high":105,"low":100,"close":104,"volume":20})
-        last=add_breakout_columns(pd.DataFrame(rows)).iloc[-1]
-        self.assertEqual(last.resistance,101); self.assertEqual(last.avg_volume,10)
-        self.assertEqual(last.volume_ratio,2); self.assertTrue(last.long_signal)
+    def test_down_spike_gives_long_fade(self):
+        d = frame([DOWN_SPIKE])
+        self.assertEqual(fade_signals(d, 2.5, 2.0, False).iloc[-1], 1)
 
-    def test_no_signal_when_close_does_not_break_level(self):
-        rows=[{"timestamp":i*900,"open":100,"high":101,"low":99,"close":100,"volume":10} for i in range(25)]
-        rows.append({"timestamp":25*900,"open":100,"high":103,"low":99,"close":100.5,"volume":30})
-        last=add_breakout_columns(pd.DataFrame(rows)).iloc[-1]
-        self.assertFalse(bool(last.long_signal))
+    def test_up_spike_gives_short_fade(self):
+        d = frame([UP_SPIKE])
+        self.assertEqual(fade_signals(d, 2.5, 2.0, False).iloc[-1], -1)
 
-if __name__=="__main__": unittest.main()
+    def test_no_signal_on_normal_candle(self):
+        d = frame(flat(1))
+        self.assertEqual(fade_signals(d, 2.5, 2.0, False).iloc[-1], 0)
+
+    def test_no_signal_when_volume_is_low(self):
+        d = frame([{**DOWN_SPIKE, "volume": 11}])
+        self.assertEqual(fade_signals(d, 2.5, 2.0, False).iloc[-1], 0)
+
+    def test_funding_filter_requires_crowded_side(self):
+        funding = pd.DataFrame({"timestamp": [0], "funding_rate": [0.0005]})
+        d = add_spike_columns(pd.DataFrame(flat() + [UP_SPIKE]), funding)
+        self.assertEqual(fade_signals(d, 2.5, 2.0, True).iloc[-1], -1)   # longs crowded + up spike -> short ok
+        d2 = add_spike_columns(pd.DataFrame(flat() + [DOWN_SPIKE]), funding)
+        self.assertEqual(fade_signals(d2, 2.5, 2.0, True).iloc[-1], 0)   # positive funding does not support long fade
+
+    def test_funding_filter_without_data_gives_no_signal(self):
+        d = frame([UP_SPIKE])
+        self.assertEqual(fade_signals(d, 2.5, 2.0, True).iloc[-1], 0)
+
+    def test_reference_values_use_prior_candles_only(self):
+        d = frame([DOWN_SPIKE])
+        self.assertAlmostEqual(d.iloc[-1].atr, 2.0)
+        self.assertAlmostEqual(d.iloc[-1].avg_volume, 10.0)
+
+if __name__ == "__main__":
+    unittest.main()
