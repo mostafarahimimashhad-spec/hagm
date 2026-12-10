@@ -1,4 +1,4 @@
-name: Volume Breakout Research
+name: Spike Fade Research
 on:
   workflow_dispatch:
   schedule:
@@ -18,10 +18,12 @@ jobs:
       - run: python backtest.py --symbols 40 --output reports
       - uses: actions/upload-artifact@v4
         with:
-          name: volume-breakout-reports
+          name: spike-fade-reports
           path: reports/
   live-signals:
-    if: github.event_name == 'schedule'
+    # Off by default. Enable only after the backtest verdict is positive:
+    # Settings -> Secrets and variables -> Actions -> Variables -> ENABLE_LIVE = true
+    if: github.event_name == 'schedule' && vars.ENABLE_LIVE == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
