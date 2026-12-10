@@ -2,25 +2,35 @@ import numpy as np
 import pandas as pd
 from config import CONFIG
 
-def add_breakout_columns(df):
-    out = df.copy()
-    # All reference levels and volume averages are based only on prior completed candles.
-    out["resistance"] = out["high"].shift(1).rolling(CONFIG.sr_lookback).max()
-    out["support"] = out["low"].shift(1).rolling(CONFIG.sr_lookback).min()
+def add_spike_columns(df, funding=None):
+    """Spike = huge range on huge volume (proxy for a liquidation cascade).
+    Every reference value uses only PRIOR completed candles; funding is the last settled rate."""
+    out = df.copy().reset_index(drop=True)
+    prev_close = out["close"].shift(1)
+    tr = np.maximum(out["high"] - out["low"],
+                    np.maximum((out["high"] - prev_close).abs(), (out["low"] - prev_close).abs()))
+    out["atr"] = tr.shift(1).rolling(CONFIG.atr_period).mean()
     out["avg_volume"] = out["volume"].shift(1).rolling(CONFIG.volume_lookback).mean()
     out["volume_ratio"] = out["volume"] / out["avg_volume"].replace(0, np.nan)
-    out["long_signal"] = (out["close"] > out["resistance"]) & (out["volume_ratio"] >= 1.0)
-    out["short_signal"] = (out["close"] < out["support"]) & (out["volume_ratio"] >= 1.0)
+    out["range_atr"] = (out["high"] - out["low"]) / out["atr"].replace(0, np.nan)
+    out["spike_up"] = out["close"] > out["open"]
+    out["funding"] = np.nan
+    if funding is not None and len(funding):
+        f = funding.sort_values("timestamp")[["timestamp", "funding_rate"]]
+        merged = pd.merge_asof(out[["timestamp"]], f, on="timestamp", direction="backward")
+        out["funding"] = merged["funding_rate"].values
     return out
 
-def signal_for_latest_closed(df, threshold):
-    if len(df) < max(CONFIG.sr_lookback, CONFIG.volume_lookback) + 2:
-        return None
-    row = add_breakout_columns(df).iloc[-1]
-    if pd.isna(row["volume_ratio"]) or row["volume_ratio"] < threshold:
-        return None
-    if bool(row["long_signal"]):
-        return {"direction":"LONG", "level":float(row["resistance"]), "volume_ratio":float(row["volume_ratio"]), "close":float(row["close"])}
-    if bool(row["short_signal"]):
-        return {"direction":"SHORT", "level":float(row["support"]), "volume_ratio":float(row["volume_ratio"]), "close":float(row["close"])}
-    return None
+def fade_signals(data, spike_atr, volume_ratio, use_funding):
+    """+1 = LONG (fade a down-spike), -1 = SHORT (fade an up-spike), 0 = nothing."""
+    base = (data["range_atr"] >= spike_atr) & (data["volume_ratio"] >= volume_ratio)
+    up = data["spike_up"]
+    if use_funding:
+        t = CONFIG.funding_threshold
+        # up-spike + longs crowded (funding > t)  -> short fade; down-spike + shorts crowded -> long fade
+        short_ok = up & (data["funding"] > t)
+        long_ok = (~up) & (data["funding"] < -t)
+    else:
+        short_ok, long_ok = up, ~up
+    sig = np.where(base & short_ok, -1, np.where(base & long_ok, 1, 0))
+    return pd.Series(sig, index=data.index)
