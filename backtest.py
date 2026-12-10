@@ -1,5 +1,6 @@
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
 import pandas as pd
@@ -66,16 +67,24 @@ def run(symbols_count=40, output="reports"):
     outdir=Path(output); outdir.mkdir(parents=True,exist_ok=True)
     now=int(time.time()); year_start=now-365*86400; month_start=now-30*86400
     symbols=get_top_symbols(symbols_count); print(f"Selected {len(symbols)} symbols")
-    data_by_symbol={}
+    if not symbols:
+        raise SystemExit("FATAL: no symbols selected - refusing to write an empty report.")
+    data_by_symbol={}; failed={}
     for n,symbol in enumerate(symbols,1):
         print(f"[{n}/{len(symbols)}] {symbol}")
         try:
             df=fetch_klines(symbol,year_start-40*CONFIG.candle_seconds,now)
             if len(df)>=100: data_by_symbol[symbol]=df
-            else: print(f"Skip {symbol}: only {len(df)} candles")
-        except Exception as exc: print(f"ERROR {symbol}: {exc}")
+            else: failed[symbol]=f"only {len(df)} candles"; print(f"Skip {symbol}: only {len(df)} candles")
+        except Exception as exc: failed[symbol]=str(exc); print(f"ERROR {symbol}: {exc}")
+    min_ok=max(1,len(symbols)//2)
+    if len(data_by_symbol)<min_ok:
+        raise SystemExit(f"FATAL: only {len(data_by_symbol)}/{len(symbols)} symbols downloaded (need >= {min_ok}). "
+                         f"First errors: {dict(list(failed.items())[:3])}")
+    print(f"Downloaded {len(data_by_symbol)}/{len(symbols)} symbols; candles per symbol (median): "
+          f"{int(pd.Series([len(d) for d in data_by_symbol.values()]).median())}")
     summaries=[]; report={"source":"MEXC Futures","timeframe":"15m","symbols_requested":symbols_count,
-        "symbols_downloaded":len(data_by_symbol),"strategy":{"support_resistance_lookback":20,"volume_average_lookback":20,
+        "symbols_downloaded":len(data_by_symbol),"symbols_failed":failed,"strategy":{"support_resistance_lookback":20,"volume_average_lookback":20,
         "volume_thresholds":list(CONFIG.volume_thresholds),"take_profit_R":CONFIG.reward_risk,"max_hold_bars":CONFIG.max_hold_bars,
         "fee_per_side":CONFIG.fee_per_side,"slippage_per_side":CONFIG.slippage_per_side},"results":[]}
     for threshold in CONFIG.volume_thresholds:
@@ -86,6 +95,10 @@ def run(symbols_count=40, output="reports"):
             pd.DataFrame(trades).to_csv(outdir/f"trades_{period}_vol{threshold:g}.csv",index=False)
             print(summary)
     pd.DataFrame(summaries).to_csv(outdir/"summary.csv",index=False)
+    loosest=min(CONFIG.volume_thresholds)
+    year=[x for x in summaries if x["period"]=="365d" and x["volume_threshold"]==loosest]
+    if year and year[0]["trades"]==0:
+        raise SystemExit("FATAL: 0 trades in the 365d backtest at the loosest threshold - data or logic is broken, not a real result.")
     (outdir/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     return report
 

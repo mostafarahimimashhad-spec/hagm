@@ -21,6 +21,17 @@ def _get_json(url, params=None):
             time.sleep(1.0 + attempt * 1.5)
     raise RuntimeError(f"Request failed: {url}: {last_error}")
 
+def _turnover(row):
+    # Real MEXC Futures ticker fields: amount24 = 24h turnover (USDT), volume24 = 24h contracts.
+    for key in ("amount24", "volume24", "amount", "volume"):
+        try:
+            value = float(row.get(key) or 0)
+        except (TypeError, ValueError):
+            value = 0
+        if value > 0:
+            return value
+    return 0
+
 def get_top_symbols(limit=None):
     limit = limit or CONFIG.symbols_count
     payload = _get_json(f"{CONFIG.base_url}/api/v1/contract/ticker")
@@ -30,12 +41,12 @@ def get_top_symbols(limit=None):
         symbol = row.get("symbol", "")
         if not symbol.endswith("_USDT"):
             continue
-        try:
-            turnover = float(row.get("amount") or row.get("volume") or 0)
-        except (TypeError, ValueError):
-            turnover = 0
+        turnover = _turnover(row)
         if turnover > 0:
             clean.append((symbol, turnover))
+    if not clean:
+        sample = list(rows[0].keys()) if rows else "no rows"
+        raise RuntimeError(f"No USDT symbols with turnover found in ticker response (fields seen: {sample})")
     clean.sort(key=lambda item: item[1], reverse=True)
     return [symbol for symbol, _ in clean[:limit]]
 

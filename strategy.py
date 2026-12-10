@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 from config import CONFIG
 
@@ -7,7 +8,7 @@ def add_breakout_columns(df):
     out["resistance"] = out["high"].shift(1).rolling(CONFIG.sr_lookback).max()
     out["support"] = out["low"].shift(1).rolling(CONFIG.sr_lookback).min()
     out["avg_volume"] = out["volume"].shift(1).rolling(CONFIG.volume_lookback).mean()
-    out["volume_ratio"] = out["volume"] / out["avg_volume"].replace(0, pd.NA)
+    out["volume_ratio"] = out["volume"] / out["avg_volume"].replace(0, np.nan)
     out["long_signal"] = (out["close"] > out["resistance"]) & (out["volume_ratio"] >= 1.0)
     out["short_signal"] = (out["close"] < out["support"]) & (out["volume_ratio"] >= 1.0)
     return out
