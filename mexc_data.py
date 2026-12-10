@@ -1,0 +1,74 @@
+import time
+import requests
+import pandas as pd
+from config import CONFIG
+
+SESSION = requests.Session()
+SESSION.headers.update({"User-Agent": "VolumeBreakoutResearch/1.0"})
+
+def _get_json(url, params=None):
+    last_error = None
+    for attempt in range(5):
+        try:
+            response = SESSION.get(url, params=params, timeout=CONFIG.request_timeout)
+            response.raise_for_status()
+            payload = response.json()
+            if not payload.get("success", False):
+                raise RuntimeError(f"MEXC API error: {payload}")
+            return payload
+        except Exception as exc:
+            last_error = exc
+            time.sleep(1.0 + attempt * 1.5)
+    raise RuntimeError(f"Request failed: {url}: {last_error}")
+
+def get_top_symbols(limit=None):
+    limit = limit or CONFIG.symbols_count
+    payload = _get_json(f"{CONFIG.base_url}/api/v1/contract/ticker")
+    rows = payload.get("data") or []
+    clean = []
+    for row in rows:
+        symbol = row.get("symbol", "")
+        if not symbol.endswith("_USDT"):
+            continue
+        try:
+            turnover = float(row.get("amount") or row.get("volume") or 0)
+        except (TypeError, ValueError):
+            turnover = 0
+        if turnover > 0:
+            clean.append((symbol, turnover))
+    clean.sort(key=lambda item: item[1], reverse=True)
+    return [symbol for symbol, _ in clean[:limit]]
+
+def fetch_klines(symbol, start_ts, end_ts):
+    # MEXC limits each response to 2000 candles; request smaller chunks.
+    step = CONFIG.candle_seconds
+    chunk_seconds = 1990 * step
+    records = []
+    cursor = int(start_ts)
+    while cursor < int(end_ts):
+        chunk_end = min(int(end_ts), cursor + chunk_seconds)
+        payload = _get_json(
+            f"{CONFIG.base_url}/api/v1/contract/kline/{symbol}",
+            {"interval": CONFIG.interval, "start": cursor, "end": chunk_end},
+        )
+        data = payload.get("data") or {}
+        times = data.get("time", [])
+        for i, ts in enumerate(times):
+            records.append({
+                "timestamp": int(ts), "open": float(data["open"][i]),
+                "high": float(data["high"][i]), "low": float(data["low"][i]),
+                "close": float(data["close"][i]), "volume": float(data["vol"][i]),
+            })
+        cursor = chunk_end + step
+        time.sleep(CONFIG.request_pause)
+    if not records:
+        return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
+    df = pd.DataFrame(records).drop_duplicates("timestamp").sort_values("timestamp")
+    df = df[(df.timestamp >= start_ts) & (df.timestamp <= end_ts)].reset_index(drop=True)
+    # Exclude the still-forming candle.
+    now = int(time.time())
+    return df[df.timestamp + step <= now].reset_index(drop=True)
+
+def fetch_recent_klines(symbol, count=80):
+    end_ts = int(time.time())
+    return fetch_klines(symbol, end_ts - count * CONFIG.candle_seconds, end_ts)
